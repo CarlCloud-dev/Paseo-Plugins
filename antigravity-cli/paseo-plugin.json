@@ -1,0 +1,6 @@
+{
+  "id": "antigravity-cli",
+  "requirements": {
+    "paseo": ">=0.15.0"
+  }
+}

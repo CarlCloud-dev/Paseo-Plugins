@@ -1,0 +1,6 @@
+{
+  "id": "claude-local-bridge",
+  "requirements": {
+    "paseo": ">=0.19.2"
+  }
+}

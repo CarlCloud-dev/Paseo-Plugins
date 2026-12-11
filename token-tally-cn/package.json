@@ -1,0 +1,66 @@
+{
+  "name": "paseo-token-tally",
+  "version": "0.2.2",
+  "description": "Token usage, cost, and plan limits across 8 coding agents (Claude, Codex, Grok, Cursor, OpenCode, Antigravity, Pi, Muse) from local transcripts.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/matchy233/paseo-token-tally.git"
+  },
+  "type": "module",
+  "keywords": [
+    "paseo",
+    "paseo-plugin",
+    "token",
+    "tokens",
+    "token-usage",
+    "cost",
+    "usage",
+    "provider",
+    "spend",
+    "pricing",
+    "limits",
+    "quota",
+    "claude",
+    "codex"
+  ],
+  "files": [
+    "paseo-plugin.json",
+    "OVERVIEW.md",
+    "OVERVIEW.*.md",
+    "index.client.tsx",
+    "index.server.ts",
+    "assets/",
+    "client/",
+    "server/",
+    "shared/",
+    "THIRD_PARTY_NOTICES.md",
+    "!**/*.test.ts",
+    "!**/*.test.tsx",
+    "!**/*.fixtures.ts",
+    "!client/fixture.ts",
+    "!assets/preview.png"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.server.json && tsc -p tsconfig.e2e.json",
+    "test": "vitest run",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@getpaseo/cli": "^0.18.2",
+    "@getpaseo/plugin": "0.18.2",
+    "@playwright/test": "^1.65.2",
+    "@tanstack/react-query": "5.108.4",
+    "@testing-library/react": "16.3.3",
+    "@types/node": "24.19.4",
+    "@types/react": "19.2.18",
+    "jsdom": "27.4.0",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "react-native": "0.81.5",
+    "react-native-web": "0.21.4",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12",
+    "zod": "4.6.7"
+  }
+}

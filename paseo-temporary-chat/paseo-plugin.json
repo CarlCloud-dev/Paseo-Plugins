@@ -1,0 +1,9 @@
+{
+  "id": "paseo-temporary-chat",
+  "name": "临时聊天",
+  "description": "从工作区右侧的加号菜单开启独立临时聊天。",
+  "requirements": {
+    "paseo": ">=0.20.2",
+    "app": ">=0.20.2"
+  }
+}

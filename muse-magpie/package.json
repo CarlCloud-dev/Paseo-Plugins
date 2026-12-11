@@ -1,0 +1,12 @@
+{
+  "name": "paseo-muse-magpie-local",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": { "typecheck": "tsc --noEmit" },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.18.2",
+    "@types/node": "^24.13.6",
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3"
+  }
+}

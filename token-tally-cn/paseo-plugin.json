@@ -1,0 +1,22 @@
+{
+  "id": "token-tally",
+  "name": "Token 用量统计",
+  "description": "按 Agent、模型和项目统计会话 Token 和缓存，查看订阅额度。",
+  "translations": {
+    "zh-CN": {
+      "description": "按 Agent、模型和项目统计会话 Token 和缓存，查看订阅额度。"
+    }
+  },
+  "icon": "assets/icon.png",
+  "media": [
+    "assets/overview-dark.png",
+    "assets/overview-light.png",
+    "assets/breakdown-project-dark.png",
+    "assets/breakdown-hour-dark.png",
+    "assets/breakdown-day-light.png",
+    "assets/project-dialog-dark.png"
+  ],
+  "requirements": {
+    "paseo": ">=0.17.0"
+  }
+}

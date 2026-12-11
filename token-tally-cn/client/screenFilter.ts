@@ -1,0 +1,159 @@
+import type { UsageBucket, UsageProvider } from "../shared/usage.js";
+import { ALL_PROVIDERS, type MergedUsageSummary, PROVIDER_LABELS } from "./aggregate.js";
+
+export const FILTER_DIMENSIONS = ["providers", "machines", "models", "projects"] as const;
+export type FilterDimension = (typeof FILTER_DIMENSIONS)[number];
+type BucketDimension = "providers" | "models" | "projects";
+
+/** Per dimension, the values the screen hides, as T3's provider menu; an empty list shows all. */
+export type ScreenFilter = { readonly [Dimension in FilterDimension]: readonly string[] };
+
+export const NO_FILTER: ScreenFilter = {
+  providers: [],
+  machines: [],
+  models: [],
+  projects: [],
+};
+
+/** The value of a bucket with no project. Real keys never are empty. */
+export const NONE_KEY = "";
+
+const BUCKET_VALUE: Record<BucketDimension, (bucket: UsageBucket) => string> = {
+  providers: (bucket) => bucket.provider,
+  models: (bucket) => bucket.model,
+  projects: (bucket) => bucket.project ?? NONE_KEY,
+};
+const BUCKET_DIMENSIONS = Object.keys(BUCKET_VALUE) as BucketDimension[];
+
+/** Machines are left out: the merge drops hidden machines before any bucket is seen. */
+export function filterBuckets<Bucket extends UsageBucket>(
+  buckets: readonly Bucket[],
+  filter: ScreenFilter,
+): Bucket[] {
+  return buckets.filter((bucket) =>
+    BUCKET_DIMENSIONS.every((dimension) =>
+      isShown(filter, dimension, BUCKET_VALUE[dimension](bucket)),
+    ),
+  );
+}
+
+/** Session counts come per provider, so a narrower filter leaves them without a true figure. */
+export function narrowsSessions(filter: ScreenFilter): boolean {
+  return filter.models.length > 0 || filter.projects.length > 0;
+}
+
+export function visibleProviders(filter: ScreenFilter): ReadonlySet<UsageProvider> {
+  return new Set([...ALL_PROVIDERS].filter((provider) => isShown(filter, "providers", provider)));
+}
+
+export interface FilterChoice {
+  readonly value: string;
+  readonly label: string;
+}
+
+type Labelled = Pick<MergedUsageSummary, "projects"> & {
+  readonly buckets: readonly UsageBucket[];
+};
+
+export function optionLabel(
+  summary: Pick<MergedUsageSummary, "projects">,
+  dimension: "models" | "projects",
+  value: string,
+): string {
+  if (dimension === "projects") {
+    return value === NONE_KEY ? "无项目" : (summary.projects[value]?.name ?? value);
+  }
+  return value;
+}
+
+/** How a menu names one value of any dimension. */
+export function valueLabel(
+  dimension: FilterDimension,
+  value: string,
+  machines: readonly { readonly serverId: string; readonly label: string }[],
+  summary: Pick<MergedUsageSummary, "projects"> | undefined,
+): string {
+  if (dimension === "providers") return PROVIDER_LABELS[value as UsageProvider] ?? value;
+  if (dimension === "machines") {
+    return machines.find((machine) => machine.serverId === value)?.label ?? value;
+  }
+  if (dimension === "models" || summary === undefined) return value;
+  return optionLabel(summary, dimension, value);
+}
+
+/** Built from the unfiltered data plus the hidden values, so no filter hides its own options. */
+export function filterOptions(
+  summary: Labelled,
+  dimension: "models" | "projects",
+  filter: ScreenFilter,
+): FilterChoice[] {
+  const values = new Set([...summary.buckets.map(BUCKET_VALUE[dimension]), ...filter[dimension]]);
+  return [...values]
+    .map((value) => ({ value, label: optionLabel(summary, dimension, value) }))
+    .sort((left, right) => left.label.localeCompare(right.label));
+}
+
+export function searchOptions<Option extends { readonly label: string }>(
+  options: readonly Option[],
+  query: string,
+): readonly Option[] {
+  const needle = query.trim().toLowerCase();
+  return needle === ""
+    ? options
+    : options.filter((option) => option.label.toLowerCase().includes(needle));
+}
+
+export function isShown(filter: ScreenFilter, dimension: FilterDimension, value: string): boolean {
+  return !filter[dimension].includes(value);
+}
+
+export function showValue(
+  filter: ScreenFilter,
+  dimension: FilterDimension,
+  value: string,
+  shown: boolean,
+): ScreenFilter {
+  const hidden = filter[dimension].filter((entry) => entry !== value);
+  return { ...filter, [dimension]: shown ? hidden : [...hidden, value] };
+}
+
+/** The "全部" item is checked while every value in `universe` is shown. */
+export function allShown(
+  filter: ScreenFilter,
+  dimension: FilterDimension,
+  universe: readonly string[],
+): boolean {
+  return universe.every((value) => isShown(filter, dimension, value));
+}
+
+/** T3's "全部" item: checking it shows everything, unchecking it hides all of `universe`. */
+export function showAll(
+  filter: ScreenFilter,
+  dimension: FilterDimension,
+  universe: readonly string[],
+  shown: boolean,
+): ScreenFilter {
+  const hidden = shown ? [] : [...new Set([...filter[dimension], ...universe])];
+  return { ...filter, [dimension]: hidden };
+}
+
+const NOUNS: Record<FilterDimension, string> = {
+  providers: "服务",
+  machines: "主机",
+  models: "模型",
+  projects: "项目",
+};
+
+export function filterLabel(
+  dimension: FilterDimension,
+  universe: readonly string[],
+  hidden: readonly string[],
+  labelOf: (dimension: FilterDimension, value: string) => string,
+): string {
+  const shown = universe.filter((value) => !hidden.includes(value));
+  const noun = NOUNS[dimension];
+  if (shown.length === universe.length) return `全部${noun}`;
+  const [only] = shown;
+  if (only === undefined) return `未选择${noun}`;
+  return shown.length === 1 ? labelOf(dimension, only) : `${shown.length} 个${noun}`;
+}

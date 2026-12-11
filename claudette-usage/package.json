@@ -1,0 +1,17 @@
+{
+  "name": "claudette-paseo-usage",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit --strict --target ES2022 --module NodeNext --skipLibCheck index.server.ts"
+  },
+  "devDependencies": {
+    "@getpaseo/client": "^0.19.2",
+    "@getpaseo/plugin": "0.19.2",
+    "@getpaseo/protocol": "^0.19.2",
+    "@types/node": "^22.0.0",
+    "typescript": "5.9.3",
+    "zod": "4.4.3"
+  }
+}

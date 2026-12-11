@@ -1,0 +1,492 @@
+// @vitest-environment jsdom
+import type { PluginTheme } from "@getpaseo/plugin";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { type ReactNode, useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ModelTotals, PeriodTotals, UsageMetric, UsageOverview as Overview } from "./aggregate.js";
+import type { ProjectRow } from "./breakdown.js";
+import { type DaypartBoundaries, DEFAULT_DAYPARTS } from "./dayparts.js";
+import { UsageOverview } from "./UsageOverview.js";
+import {
+  type BreakdownView,
+  type ChartStyle,
+  readPreferences,
+} from "./usagePreferences.js";
+import type { UsageResolution } from "../shared/usage.js";
+import type { PageSize } from "./pagination.js";
+import type { UsageRange } from "./window.js";
+
+const platformState = vi.hoisted(() => ({ drawsSvgImages: true }));
+
+vi.mock("./platform.js", () => ({
+  get drawsSvgImages() {
+    return platformState.drawsSvgImages;
+  },
+}));
+
+vi.mock("@getpaseo/plugin/client/ui", () => ({
+  Icon: ({ icon, name }: { icon?: { svg: string }; name?: string }) => (
+    <span data-testid={icon ? "svg-icon" : `icon-${name ?? "unknown"}`} data-svg={icon?.svg} />
+  ),
+  Modal: Object.assign(
+    ({ open, title, children }: { open?: boolean; title?: string; children?: ReactNode }) =>
+      open ? (
+        <div role="dialog" aria-label={title}>
+          {children}
+        </div>
+      ) : null,
+    { Content: ({ children }: { children?: ReactNode }) => children },
+  ),
+  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  TextInput: () => null,
+}));
+
+const THEME: PluginTheme = {
+  colors: {
+    surface0: "#141414",
+    surface1: "#1c1c1c",
+    surface2: "#262626",
+    border: "#2e2e2e",
+    foreground: "#ededed",
+    foregroundMuted: "#8f8f8f",
+    accent: "#3b82f6",
+    accentForeground: "#ffffff",
+    statusSuccess: "#22c55e",
+    statusWarning: "#f59e0b",
+    statusDanger: "#ef4444",
+  },
+};
+
+function makeModels(count: number): ModelTotals[] {
+  return Array.from({ length: count }, (_, index) => {
+    const costUsd = (count - index) * 10;
+    return {
+      provider: index % 2 === 0 ? "claude" : "codex",
+      model: `model-${index + 1}`,
+      costUsd,
+      totalTokens: costUsd * 1_000,
+      costShare: 0.1,
+      tokenShare: 0.1,
+      unpriced: false,
+      unpricedTokens: 0,
+    };
+  });
+}
+
+const UNPRICED_MODEL: ModelTotals = {
+  provider: "claude",
+  model: "custom-unpriced",
+  costUsd: 0,
+  totalTokens: 50_000,
+  costShare: 0,
+  tokenShare: 0.05,
+  unpriced: true,
+  unpricedTokens: 50_000,
+};
+
+function makeProjects(count: number, zeroCost = false): ProjectRow[] {
+  return Array.from({ length: count }, (_, index) => {
+    const costUsd = zeroCost ? 0 : (count - index) * 15;
+    const totalTokens = (count - index) * 10_000;
+    return {
+      key: `proj-${index + 1}`,
+      name: `project-${index + 1}`,
+      costUsd,
+      totalTokens,
+      costShare: zeroCost ? 0 : 0.2,
+      tokenShare: 0.2,
+      agents: 2,
+      sessions: 3,
+      machines: [
+        { serverId: "local", root: `/local/${index + 1}`, costUsd: costUsd / 2, totalTokens: totalTokens / 2 },
+        { serverId: "remote", root: `/remote/${index + 1}`, costUsd: costUsd / 2, totalTokens: totalTokens / 2 },
+      ],
+    };
+  });
+}
+
+function makeOverview(
+  models: readonly ModelTotals[],
+  periods?: readonly PeriodTotals[],
+): Overview {
+  const costUsd = models.reduce((sum, entry) => sum + entry.costUsd, 0);
+  const totalTokens = models.reduce((sum, entry) => sum + entry.totalTokens, 0);
+  return {
+    costUsd,
+    totalTokens,
+    uncachedInputTokens: totalTokens * 0.4,
+    cachedInputTokens: totalTokens * 0.4,
+    cacheCreationTokens: totalTokens * 0.1,
+    outputTokens: totalTokens * 0.1,
+    cacheSavingsUsd: costUsd * 0.2,
+    categoryCost: { input: costUsd * 0.3, cacheRead: costUsd * 0.2, cacheWrite: costUsd * 0.2, output: costUsd * 0.3 },
+    records: models.length * 4,
+    unpricedRecords: models.filter((entry) => entry.unpriced).length,
+    sessions: 4,
+    providers: [
+      {
+        provider: "claude",
+        costUsd,
+        totalTokens,
+        costShare: costUsd > 0 ? 1 : 0,
+        tokenShare: totalTokens > 0 ? 1 : 0,
+        sessions: 4,
+      },
+    ],
+    models,
+    periods: periods ?? [
+      {
+        period: "2026-12-01",
+        costUsd,
+        totalTokens,
+        byProvider: { claude: { costUsd, totalTokens } },
+      },
+    ],
+  };
+}
+
+function Harness({
+  compact = false,
+  initialView = "model",
+  metric = "cost",
+  resolution = "day",
+  range,
+  pageSize = 20,
+  models = makeModels(2),
+  projects = makeProjects(2),
+  periods,
+}: {
+  readonly compact?: boolean;
+  readonly initialView?: BreakdownView;
+  readonly metric?: UsageMetric;
+  readonly resolution?: UsageResolution;
+  readonly range?: UsageRange;
+  readonly pageSize?: PageSize;
+  readonly models?: readonly ModelTotals[];
+  readonly projects?: readonly ProjectRow[];
+  readonly periods?: readonly PeriodTotals[];
+}) {
+  const [breakdown, setBreakdown] = useState<BreakdownView>(initialView);
+  const [chartStyle, setChartStyle] = useState<ChartStyle>("line");
+  const [dayparts, setDayparts] = useState<DaypartBoundaries>(DEFAULT_DAYPARTS);
+  const overview = makeOverview(models, periods);
+  return (
+    <UsageOverview
+      theme={THEME}
+      compact={compact}
+      overview={overview}
+      projects={projects}
+      machines={[
+        { serverId: "local", label: "Local" },
+        { serverId: "remote", label: "Remote" },
+      ]}
+      metric={metric}
+      resolution={resolution}
+      range={range ?? (resolution === "hour" ? "24h" : "7d")}
+      filter={{ machines: [], providers: [], models: [], projects: [] }}
+      pageSize={pageSize}
+      onPageSizeChange={vi.fn()}
+      breakdown={breakdown}
+      onBreakdownChange={setBreakdown}
+      chartStyle={chartStyle}
+      onChartStyleChange={setChartStyle}
+      dayparts={dayparts}
+      onDaypartsChange={setDayparts}
+      notices={[]}
+      modelUsage={() => overview}
+      projectUsage={() => overview}
+    />
+  );
+}
+
+function mockRingRect(ring: HTMLElement) {
+  vi.spyOn(ring, "getBoundingClientRect").mockReturnValue({
+    x: 0,
+    y: 0,
+    left: 0,
+    top: 0,
+    right: 184,
+    bottom: 184,
+    width: 184,
+    height: 184,
+    toJSON() {},
+  });
+}
+
+afterEach(() => {
+  platformState.drawsSvgImages = true;
+  vi.restoreAllMocks();
+  cleanup();
+});
+
+describe("Breakdown Donut layout and state persistence", () => {
+  it("shows donut beside table on wide screens, uses accent project bars, and hides donut on Day", () => {
+    render(<Harness compact={false} />);
+    expect(screen.getByRole("img", { name: /模型占比图/i })).toBeTruthy();
+    expect(screen.queryByRole("tablist", { name: "明细显示方式" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("tab", { name: "项目" }));
+    expect(screen.getByRole("img", { name: /项目占比图/i })).toBeTruthy();
+    const projectRow = screen.getByRole("button", { name: "project-1" });
+    const barColors = Array.from(projectRow.querySelectorAll('[style*="background-color"]')).map(
+      (node) => (node as HTMLElement).style.backgroundColor,
+    );
+    expect(barColors).toContain("rgb(59, 130, 246)");
+
+    fireEvent.click(screen.getByRole("tab", { name: "天" }));
+    expect(screen.queryByRole("img", { name: /占比图/ })).toBeNull();
+  });
+
+  it("preserves expanded project machine rows across compact Chart toggle and Tokens-to-Cost switches", () => {
+    render(<Harness compact initialView="project" />);
+    fireEvent.click(screen.getByRole("button", { name: "显示 project-1 的主机" }));
+    expect(screen.getByRole("button", { name: "隐藏 project-1 的主机" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "图表" }));
+    expect(screen.getByRole("img", { name: /项目占比图/i })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "表格" }));
+    expect(screen.getByRole("button", { name: "隐藏 project-1 的主机" })).toBeTruthy();
+
+    cleanup();
+    const zeroCostProjects = makeProjects(2, true);
+    const { rerender } = render(
+      <Harness compact={false} initialView="project" metric="tokens" projects={zeroCostProjects} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "显示 project-1 的主机" }));
+    rerender(
+      <Harness compact={false} initialView="project" metric="cost" projects={zeroCostProjects} />,
+    );
+    expect(screen.queryByRole("list", { name: "项目占比明细" })).toBeNull();
+    expect(screen.getByRole("button", { name: "隐藏 project-1 的主机" })).toBeTruthy();
+  });
+
+  it("renders the native stacked fallback bar when SVG images are unsupported", () => {
+    platformState.drawsSvgImages = false;
+    render(<Harness compact={false} />);
+    expect(screen.queryByRole("img", { name: /模型占比图/i })).toBeNull();
+    expect(screen.getByRole("list", { name: "模型占比明细" })).toBeTruthy();
+  });
+});
+
+describe("Breakdown Donut interactions and Other highlight", () => {
+  it("highlights Other rows bidirectionally without highlighting zero-cost unpriced rows", () => {
+    const models = [...makeModels(8), UNPRICED_MODEL];
+    render(<Harness compact={false} models={models} />);
+    const ring = screen.getByRole("img", { name: /模型占比图/i });
+    const legend = screen.getByRole("list", { name: "模型占比明细" });
+    const initialCenter = ring.textContent;
+
+    const unpricedRow = screen.getByRole("button", { name: "custom-unpriced" });
+    fireEvent.pointerEnter(unpricedRow, { pointerType: "mouse" });
+    expect(ring.textContent).toBe(initialCenter);
+    fireEvent.pointerLeave(unpricedRow, { pointerType: "mouse" });
+
+    const otherLegend = within(legend).getByRole("listitem", { name: /其他（2 项）/ });
+    fireEvent.pointerEnter(otherLegend, { pointerType: "mouse" });
+    expect(ring.textContent).toContain("Other (2)");
+    expect(getComputedStyle(screen.getByRole("button", { name: "model-7" })).backgroundColor).toBe(
+      "rgb(28, 28, 28)",
+    );
+    expect(getComputedStyle(screen.getByRole("button", { name: "model-8" })).backgroundColor).toBe(
+      "rgb(28, 28, 28)",
+    );
+    expect(
+      getComputedStyle(screen.getByRole("button", { name: "custom-unpriced" })).backgroundColor,
+    ).not.toBe("rgb(28, 28, 28)");
+
+    fireEvent.pointerLeave(otherLegend, { pointerType: "mouse" });
+    expect(getComputedStyle(screen.getByRole("button", { name: "model-7" })).backgroundColor).not.toBe(
+      "rgb(28, 28, 28)",
+    );
+  });
+
+  it("opens the clicked slice dialog, ignores center hole clicks, and guards stale pointer measurements", async () => {
+    render(<Harness compact={false} />);
+    const ring = screen.getByRole("img", { name: /模型占比图/i });
+    mockRingRect(ring);
+    expect(ring.getAttribute("tabindex")).toBe("-1");
+
+    // 3 o'clock on the 184px ring hits the first slice (model-1, 66.7%)
+    fireEvent.pointerMove(ring, { pointerType: "mouse", clientX: 162, clientY: 92 });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(ring.textContent).toContain("model-1");
+
+    // Clicking center hole clears without opening any dialog
+    fireEvent.click(ring, { clientX: 92, clientY: 92 });
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // Hover and click model-1 opens model-1 (never model-2)
+    fireEvent.pointerMove(ring, { pointerType: "mouse", clientX: 162, clientY: 92 });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    fireEvent.click(ring, { clientX: 162, clientY: 92 });
+    expect(screen.getByRole("dialog", { name: "model-1" })).toBeTruthy();
+
+    // Pointer leave before async measurement resolves must not restore highlight
+    fireEvent.pointerMove(ring, { pointerType: "mouse", clientX: 162, clientY: 92 });
+    fireEvent.pointerLeave(ring, { pointerType: "mouse" });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(ring.textContent).toContain("总费用");
+  });
+
+  it("requires two touch taps on a ring slice to open details and ignores touch pointerleave", () => {
+    render(<Harness compact={false} />);
+    const ring = screen.getByRole("img", { name: /模型占比图/i });
+    mockRingRect(ring);
+
+    fireEvent.pointerLeave(ring, { pointerType: "touch" });
+    fireEvent.click(ring, { clientX: 162, clientY: 92, pointerType: "touch" });
+    expect(ring.textContent).toContain("model-1");
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.pointerLeave(ring, { pointerType: "touch" });
+    expect(ring.textContent).toContain("model-1");
+
+    fireEvent.click(ring, { clientX: 162, clientY: 92, pointerType: "touch" });
+    expect(screen.getByRole("dialog", { name: "model-1" })).toBeTruthy();
+  });
+});
+
+describe("UsageChart Line/Bar toggle, Hour daypart donut, and Day weekday chart", () => {
+  it("toggles the top UsageChart between Line and Bar modes", () => {
+    render(<Harness compact={false} />);
+    const toggle = screen.getByRole("tablist", { name: "图表类型" });
+    const lineTab = within(toggle).getByRole("tab", { name: "折线图" });
+    const barTab = within(toggle).getByRole("tab", { name: "柱状图" });
+    expect(lineTab.getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(barTab);
+    expect(barTab.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("renders Hour daypart horizontal bar chart with crown/lowest badges and live time-range edits", () => {
+    const periods: PeriodTotals[] = [
+      { period: "2026-12-02T09", costUsd: 30, totalTokens: 300, byProvider: { claude: { costUsd: 30, totalTokens: 300 } } },
+      { period: "2026-12-02T23", costUsd: 70, totalTokens: 700, byProvider: { claude: { costUsd: 70, totalTokens: 700 } } },
+    ];
+    render(<Harness compact={false} initialView="time" resolution="hour" periods={periods} />);
+    expect(screen.queryByRole("img", { name: /Time of day share donut chart/i })).toBeNull();
+    expect(screen.getByText("按时段")).toBeTruthy();
+    const list = screen.getByRole("list", { name: "按时段统计占比" });
+    const morning = within(list).getByRole("listitem", {
+      name: /Morning 06–12, 30.0%, \$30.00, lowest/,
+    });
+    const evening = within(list).getByRole("listitem", {
+      name: /Evening 18–00, 70.0%, \$70.00, highest/,
+    });
+    expect(within(morning).getByTestId("icon-ArrowDown")).toBeTruthy();
+    expect(within(evening).getByTestId("icon-Crown")).toBeTruthy();
+
+    // Open time-range editor and shift Night start from 00:00 -> 23:00, moving 23:00 into Night.
+    fireEvent.click(screen.getByRole("button", { name: "编辑时段" }));
+    fireEvent.click(screen.getByRole("button", { name: "提前夜间开始时间" }));
+    const night = within(list).getByRole("listitem", {
+      name: /Night 23–06, 70.0%, \$70.00, highest/,
+    });
+    expect(within(night).getByTestId("icon-Crown")).toBeTruthy();
+
+    // Reset restores default boundaries.
+    fireEvent.click(screen.getByRole("button", { name: "重置时段" }));
+    expect(
+      within(list).getByRole("listitem", { name: /Evening 18–00, 70.0%, \$70.00, highest/ }),
+    ).toBeTruthy();
+  });
+
+  it("renders Day weekday bar chart with peak/lowest badges and validates persisted preferences", () => {
+    const periods: PeriodTotals[] = [
+      { period: "2026-12-07", costUsd: 40, totalTokens: 400, byProvider: { claude: { costUsd: 40, totalTokens: 400 } } },
+      { period: "2026-12-09", costUsd: 20, totalTokens: 200, byProvider: { claude: { costUsd: 20, totalTokens: 200 } } },
+    ];
+    render(<Harness compact={false} initialView="time" resolution="day" periods={periods} />);
+    const list = screen.getByRole("list", { name: "按星期统计占比" });
+    const monday = within(list).getByRole("listitem", { name: /Monday, 66.7%, \$40.00, highest/ });
+    const wednesday = within(list).getByRole("listitem", {
+      name: /Wednesday, 33.3%, \$20.00, lowest/,
+    });
+    expect(within(monday).getByTestId("icon-Crown")).toBeTruthy();
+    expect(within(wednesday).getByTestId("icon-ArrowDown")).toBeTruthy();
+
+    fireEvent.pointerEnter(monday, { pointerType: "mouse" });
+    expect(getComputedStyle(monday).backgroundColor).toBe("rgb(28, 28, 28)");
+    fireEvent.pointerLeave(monday, { pointerType: "mouse" });
+    expect(getComputedStyle(monday).backgroundColor).not.toBe("rgb(28, 28, 28)");
+    fireEvent.click(monday);
+    expect(getComputedStyle(monday).backgroundColor).toBe("rgb(28, 28, 28)");
+    fireEvent.click(monday);
+    expect(getComputedStyle(monday).backgroundColor).not.toBe("rgb(28, 28, 28)");
+
+    // Preference boundary validation falls back on invalid values without dropping valid peers.
+    const parsed = readPreferences({
+      chartStyle: "bar",
+      dayparts: { morning: 12, afternoon: 12, evening: 18, night: 0 },
+    });
+    expect(parsed.chartStyle).toBe("bar");
+    expect(parsed.dayparts).toEqual(DEFAULT_DAYPARTS);
+  });
+
+  it("omits pagination for 24h and 7d period tables, hides 20/50 on 30d, and keeps full options on 90d", () => {
+    const hours: PeriodTotals[] = Array.from({ length: 14 }, (_, index) => ({
+      period: `2026-12-02T${String(index).padStart(2, "0")}`,
+      costUsd: 5,
+      totalTokens: 500,
+      byProvider: { claude: { costUsd: 5, totalTokens: 500 } },
+    }));
+    const { rerender } = render(
+      <Harness compact={false} initialView="time" resolution="hour" range="24h" pageSize={5} periods={hours} />,
+    );
+    expect(screen.queryByRole("tablist", { name: "每页行数" })).toBeNull();
+
+    const days = (count: number): PeriodTotals[] =>
+      Array.from({ length: count }, (_, index) => {
+        const day = new Date(Date.UTC(2026, 9, 1 + index));
+        const iso = day.toISOString().slice(0, 10);
+        return {
+          period: iso,
+          costUsd: 10,
+          totalTokens: 1000,
+          byProvider: { claude: { costUsd: 10, totalTokens: 1000 } },
+        };
+      });
+
+    rerender(
+      <Harness compact={false} initialView="time" resolution="day" range="7d" pageSize={5} periods={days(7)} />,
+    );
+    expect(screen.queryByRole("tablist", { name: "每页行数" })).toBeNull();
+
+    rerender(
+      <Harness compact={false} initialView="time" resolution="day" range="30d" pageSize={20} periods={days(15)} />,
+    );
+    const pager30 = screen.getByRole("tablist", { name: "每页行数" });
+    expect(within(pager30).getByRole("tab", { name: "5" })).toBeTruthy();
+    expect(within(pager30).getByRole("tab", { name: "10" })).toBeTruthy();
+    expect(within(pager30).queryByRole("tab", { name: "20" })).toBeNull();
+    expect(within(pager30).queryByRole("tab", { name: "50" })).toBeNull();
+    expect(within(pager30).getByRole("tab", { name: "全部" }).getAttribute("aria-selected")).toBe("true");
+
+    rerender(
+      <Harness compact={false} initialView="time" resolution="day" range="90d" pageSize={20} periods={days(25)} />,
+    );
+    const pager90 = screen.getByRole("tablist", { name: "每页行数" });
+    expect(within(pager90).getByRole("tab", { name: "20" }).getAttribute("aria-selected")).toBe("true");
+    expect(within(pager90).getByRole("tab", { name: "50" })).toBeTruthy();
+  });
+
+  it("opens model details on Space key when a legend row is focused and scales font size for million-dollar totals", () => {
+    const millionModels = [{ ...makeModels(1)[0]!, costUsd: 1_318_520.27 }];
+    render(<Harness compact={false} models={millionModels} />);
+    const ring = screen.getByRole("img", { name: /模型占比图/i });
+    const totalNode = within(ring).getByText("$1,318,520.27");
+    expect(totalNode.style.fontSize).toBe("13px");
+
+    const legend = screen.getByRole("list", { name: "模型占比明细" });
+    const item = within(legend).getByRole("listitem", { name: /model-1/ });
+    item.focus();
+    fireEvent.keyDown(item, { key: " " });
+    expect(screen.getByRole("dialog", { name: "model-1" })).toBeTruthy();
+  });
+});

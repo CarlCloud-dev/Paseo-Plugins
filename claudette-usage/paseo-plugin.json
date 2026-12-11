@@ -1,0 +1,5 @@
+{
+  "id": "claudette-usage",
+  "description": "Show the Claude subscription quota reached through Claudette.",
+  "requirements": { "paseo": ">=0.19.0" }
+}

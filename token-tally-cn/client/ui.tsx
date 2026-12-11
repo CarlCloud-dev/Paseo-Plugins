@@ -1,0 +1,844 @@
+import type { PluginTheme } from "@getpaseo/plugin";
+import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { changeLabel, type ComparedChange, formatChange } from "./comparison.js";
+import { webDocument, webElement } from "./dom.js";
+import { ICON, RADIUS, roles, space, TABULAR, TEXT, WEIGHT } from "./scale.js";
+import { searchOptions } from "./screenFilter.js";
+import {
+  Platform,
+  Pressable,
+  ScrollView,
+  Text,
+  View,
+  type StyleProp,
+  type TextStyle,
+  type ViewStyle,
+} from "react-native";
+
+export function textStyles(theme: PluginTheme) {
+  const { foreground, foregroundMuted } = theme.colors;
+  return {
+    sectionTitle: { color: foreground, ...TEXT.sm, fontWeight: WEIGHT.medium },
+    label: { color: foregroundMuted, ...TEXT.xs },
+    body: { color: foreground, ...TEXT.sm },
+    muted: { color: foregroundMuted, ...TEXT.sm },
+    figure: { color: foreground, ...TEXT.base, fontWeight: WEIGHT.medium, fontVariant: TABULAR },
+    axis: { color: foregroundMuted, ...TEXT["3xs"], fontVariant: TABULAR },
+  } satisfies Record<string, TextStyle>;
+}
+
+export interface SegmentOption<Value extends string> {
+  readonly value: Value;
+  readonly label: string;
+}
+
+/** Segmented toggle group: a muted track with the selected option raised. */
+export function Segmented<Value extends string>({
+  theme,
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  readonly theme: PluginTheme;
+  readonly label: string;
+  readonly options: readonly SegmentOption<Value>[];
+  readonly value: Value;
+  readonly onChange: (value: Value) => void;
+}) {
+  return (
+    <View
+      accessibilityRole="tablist"
+      accessibilityLabel={label}
+      style={{
+        flexDirection: "row",
+        padding: 2,
+        borderRadius: 8,
+        backgroundColor: theme.colors.surface2,
+      }}
+    >
+      {options.map((option) => {
+        const selected = option.value === value;
+        return (
+          <Pressable
+            key={option.value}
+            accessibilityRole="tab"
+            aria-selected={selected}
+            onPress={() => onChange(option.value)}
+            style={{
+              minHeight: 24,
+              justifyContent: "center",
+              paddingHorizontal: 10,
+              paddingVertical: 3,
+              borderRadius: 6,
+              borderWidth: 1,
+              borderColor: selected ? theme.colors.border : "transparent",
+              backgroundColor: selected ? theme.colors.surface0 : "transparent",
+            }}
+          >
+            <Text
+              style={{
+                ...TEXT.xs,
+                color: selected ? theme.colors.foreground : theme.colors.foregroundMuted,
+                fontWeight: selected ? WEIGHT.medium : WEIGHT.normal,
+              }}
+            >
+              {option.label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+export function Section({
+  theme,
+  title,
+  aside,
+  gap = 8,
+  children,
+}: {
+  readonly theme: PluginTheme;
+  readonly title: string;
+  readonly aside?: ReactNode;
+  readonly gap?: number;
+  readonly children: ReactNode;
+}) {
+  return (
+    <View style={{ gap }}>
+      <View
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 12,
+        }}
+      >
+        <Text accessibilityRole="header" style={textStyles(theme).sectionTitle}>
+          {title}
+        </Text>
+        {aside}
+      </View>
+      {children}
+    </View>
+  );
+}
+
+/**
+ * A table row that shades while the pointer is over it, as T3's `hover:bg-muted/50`, named
+ * `accessibilityLabel`. With `onPress` the whole row is a button.
+ */
+export function HoverRow({
+  theme,
+  style,
+  children,
+  onPress,
+  highlighted = false,
+  onHoverChange,
+  accessibilityLabel,
+  accessibilityHint,
+}: {
+  readonly theme: PluginTheme;
+  readonly style: StyleProp<ViewStyle>;
+  readonly children: ReactNode | ((hovered: boolean) => ReactNode);
+  readonly onPress?: () => void;
+  readonly highlighted?: boolean;
+  readonly onHoverChange?: (hovered: boolean) => void;
+  readonly accessibilityLabel?: string;
+  readonly accessibilityHint?: string;
+}) {
+  const [hovered, setHovered] = useState(false);
+  const active = hovered || highlighted;
+  const setHover = (next: boolean) => {
+    setHovered(next);
+    onHoverChange?.(next);
+  };
+  const content = typeof children === "function" ? children(active) : children;
+  const shaded = [style, active ? { backgroundColor: theme.colors.surface1 } : null];
+  if (onPress) {
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        accessibilityHint={accessibilityHint ?? "查看详情"}
+        onPress={onPress}
+        onHoverIn={() => setHover(true)}
+        onHoverOut={() => setHover(false)}
+        style={[...shaded, Platform.OS === "web" ? { cursor: "pointer" } : null]}
+      >
+        {content}
+      </Pressable>
+    );
+  }
+  return (
+    <View
+      role="row"
+      aria-label={accessibilityLabel}
+      onPointerEnter={() => setHover(true)}
+      onPointerLeave={() => setHover(false)}
+      style={shaded}
+    >
+      {content}
+    </View>
+  );
+}
+
+export interface FilterOption {
+  readonly key: string;
+  readonly label: string;
+  readonly checked: boolean;
+  readonly onPress: () => void;
+  readonly leading?: ReactNode;
+  /** Muted line under the label, such as a machine's state. */
+  readonly detail?: string | null;
+}
+
+export interface MenuAction {
+  readonly label: string;
+  readonly icon: string;
+  readonly onPress: () => void;
+}
+
+function MenuTrigger({
+  theme,
+  triggerRef,
+  label,
+  accessibilityLabel,
+  open,
+  outline,
+  disabled,
+  onPress,
+}: {
+  readonly theme: PluginTheme;
+  readonly triggerRef: RefObject<View | null>;
+  readonly label: string;
+  readonly accessibilityLabel: string;
+  readonly open: boolean;
+  readonly outline: boolean;
+  readonly disabled: boolean;
+  readonly onPress: () => void;
+}) {
+  const [hovered, setHovered] = useState(false);
+  const role = roles(theme);
+  const lit = hovered || open;
+  return (
+    <Pressable
+      ref={triggerRef}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      aria-expanded={open}
+      disabled={disabled}
+      onPress={onPress}
+      onHoverIn={() => setHovered(true)}
+      onHoverOut={() => setHovered(false)}
+      style={[
+        { flexDirection: "row", alignItems: "center", gap: space(0.5), minWidth: 0 },
+        outline ? outlineTrigger(role, lit, disabled) : null,
+      ]}
+    >
+      <Text
+        numberOfLines={1}
+        style={{
+          flexShrink: 1,
+          minWidth: 0,
+          color: role.foreground,
+          ...TEXT.sm,
+          fontWeight: WEIGHT.medium,
+          textDecorationLine: !outline && lit ? "underline" : "none",
+        }}
+      >
+        {label}
+      </Text>
+      <View style={{ opacity: lit ? 1 : 0.6, flexShrink: 0 }}>
+        <Icon name="ChevronDown" size={ICON["3.5"]} color={role.muted} />
+      </View>
+    </Pressable>
+  );
+}
+
+function popupSurfaceStyle(role: ReturnType<typeof roles>): ViewStyle {
+  return {
+    position: "absolute",
+    padding: space(1),
+    borderRadius: RADIUS.lg,
+    borderWidth: 1,
+    borderColor: role.border,
+    backgroundColor: role.popover,
+    shadowColor: "#000",
+    shadowOpacity: 0.55,
+    shadowRadius: 20,
+    shadowOffset: { width: 0, height: 16 },
+    elevation: 6,
+  };
+}
+
+const openMenuClosers = new Set<() => void>();
+
+function registerOpenMenu(close: () => void): () => void {
+  for (const other of openMenuClosers) {
+    if (other !== close) other();
+  }
+  openMenuClosers.add(close);
+  return () => {
+    openMenuClosers.delete(close);
+  };
+}
+
+function useExclusiveMenu(open: boolean, close: () => void) {
+  useEffect(() => {
+    if (!open) return;
+    return registerOpenMenu(close);
+  }, [open, close]);
+}
+
+function menuItems(menu: HTMLElement): HTMLElement[] {
+  return Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+}
+
+function focusMenuItem(menu: unknown, index: number | "first" | "last") {
+  const element = webElement(menu);
+  if (!element) return;
+  const items = menuItems(element);
+  if (items.length === 0) return;
+  const target =
+    index === "first"
+      ? items[0]
+      : index === "last"
+        ? items[items.length - 1]
+        : items[(index + items.length) % items.length];
+  target?.focus();
+}
+
+function useOutsidePress(open: boolean, containerRef: RefObject<View | null>, close: () => void) {
+  useEffect(() => {
+    const page = webDocument();
+    if (!open || !page) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const container = webElement(containerRef.current);
+      if (container && event.target instanceof Node && container.contains(event.target)) return;
+      close();
+    };
+    page.addEventListener("pointerdown", onPointerDown, true);
+    return () => page.removeEventListener("pointerdown", onPointerDown, true);
+  }, [open, containerRef, close]);
+}
+
+function SelectOptionItem({
+  theme,
+  label,
+  selected,
+  onSelect,
+}: {
+  readonly theme: PluginTheme;
+  readonly label: string;
+  readonly selected: boolean;
+  readonly onSelect: () => void;
+}) {
+  const [highlighted, setHighlighted] = useState(false);
+  const role = roles(theme);
+  return (
+    <Pressable
+      accessibilityRole="menuitem"
+      aria-selected={selected}
+      accessibilityLabel={label}
+      onPress={onSelect}
+      onHoverIn={() => setHighlighted(true)}
+      onHoverOut={() => setHighlighted(false)}
+      style={[
+        {
+          flexDirection: "row",
+          alignItems: "center",
+          gap: space(2),
+          minHeight: space(7),
+          paddingVertical: space(1),
+          paddingStart: space(2),
+          paddingEnd: space(3),
+          borderRadius: RADIUS.sm,
+          backgroundColor: highlighted ? role.highlight : "transparent",
+        },
+        Platform.OS === "web" ? { cursor: "pointer" } : null,
+      ]}
+    >
+      <View style={{ width: ICON["3.5"] }}>
+        {selected ? <Icon name="Check" size={ICON["3.5"]} color={role.foreground} /> : null}
+      </View>
+      <Text numberOfLines={1} style={{ color: role.foreground, ...TEXT.xs, fontWeight: selected ? WEIGHT.medium : WEIGHT.normal }}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+/** T3's compact ghost `Select`: single-select dropdown used in narrow headers. */
+export function SelectMenu<Value extends string>({
+  theme,
+  label,
+  options,
+  value,
+  onChange,
+  align = "end",
+}: {
+  readonly theme: PluginTheme;
+  readonly label: string;
+  readonly options: readonly SegmentOption<Value>[];
+  readonly value: Value;
+  readonly onChange: (value: Value) => void;
+  readonly align?: "start" | "end";
+}) {
+  const [open, setOpen] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const containerRef = useRef<View>(null);
+  const triggerRef = useRef<View>(null);
+  const menuRef = useRef<View>(null);
+  const pendingFocusRef = useRef<"first" | "last" | null>(null);
+  const role = roles(theme);
+  const close = useCallback(() => setOpen(false), []);
+  const closeAndRestoreFocus = useCallback(() => {
+    setOpen(false);
+    webElement(triggerRef.current)?.focus();
+  }, []);
+  useExclusiveMenu(open, close);
+  useEscape(open, closeAndRestoreFocus);
+  useOutsidePress(open, containerRef, close);
+
+  useEffect(() => {
+    const trigger = webElement(triggerRef.current);
+    if (!trigger) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      event.preventDefault();
+      const target = event.key === "ArrowDown" ? "first" : "last";
+      if (open) {
+        focusMenuItem(menuRef.current, target);
+      } else {
+        pendingFocusRef.current = target;
+        setOpen(true);
+      }
+    };
+    trigger.addEventListener("keydown", onKeyDown);
+    return () => trigger.removeEventListener("keydown", onKeyDown);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const menu = webElement(menuRef.current);
+    const pending = pendingFocusRef.current;
+    if (pending) {
+      pendingFocusRef.current = null;
+      focusMenuItem(menu, pending);
+    }
+    if (!menu) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const items = menuItems(menu);
+      const current = items.findIndex((item) => item === menu.ownerDocument.activeElement);
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        focusMenuItem(menu, current < 0 ? 0 : current + 1);
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        focusMenuItem(menu, current < 0 ? items.length - 1 : current - 1);
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        focusMenuItem(menu, "first");
+      } else if (event.key === "End") {
+        event.preventDefault();
+        focusMenuItem(menu, "last");
+      }
+    };
+    menu.addEventListener("keydown", onKeyDown);
+    return () => menu.removeEventListener("keydown", onKeyDown);
+  }, [open]);
+
+  const current = options.find((option) => option.value === value)?.label ?? value;
+  const lit = hovered || open;
+  return (
+    <View ref={containerRef} style={{ zIndex: 30, flexShrink: 0 }}>
+      <Pressable
+        ref={triggerRef}
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        onPress={() => setOpen((wasOpen) => !wasOpen)}
+        onHoverIn={() => setHovered(true)}
+        onHoverOut={() => setHovered(false)}
+        style={[
+          {
+            height: space(7),
+            flexDirection: "row",
+            alignItems: "center",
+            gap: space(1),
+            paddingHorizontal: space(1.5),
+            borderRadius: RADIUS.md,
+            backgroundColor: lit ? role.highlight : "transparent",
+          },
+          Platform.OS === "web" ? { cursor: "pointer" } : null,
+        ]}
+      >
+        <Text numberOfLines={1} style={{ color: role.foreground, ...TEXT.xs, fontWeight: WEIGHT.medium }}>
+          {current}
+        </Text>
+        <View style={{ opacity: lit ? 1 : 0.65 }}>
+          <Icon name="ChevronDown" size={ICON["3"]} color={role.muted} />
+        </View>
+      </Pressable>
+      {open ? (
+        <View
+          ref={menuRef}
+          role="menu"
+          aria-label={label}
+          style={[
+            popupSurfaceStyle(role),
+            {
+              top: space(7) + space(1),
+              minWidth: 132,
+              ...(align === "end" ? { right: 0 } : { left: 0 }),
+            },
+          ]}
+        >
+          {options.map((option) => (
+            <SelectOptionItem
+              key={option.value}
+              theme={theme}
+              label={option.label}
+              selected={option.value === value}
+              onSelect={() => {
+                setOpen(false);
+                onChange(option.value);
+                webElement(triggerRef.current)?.focus();
+              }}
+            />
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * T3's checkbox menu (`MenuPopup` with `MenuCheckboxItem`s): an "全部" item, a separator, then an
+ * item per option. Items toggle without closing the menu. `searchable` adds T3's
+ * `MenuSearchInput`, named by its value, that narrows the items by label.
+ */
+export function FilterMenu({
+  theme,
+  label,
+  accessibilityLabel,
+  all,
+  options,
+  searchable,
+  footer,
+  outline = false,
+  disabled = false,
+}: {
+  readonly theme: PluginTheme;
+  readonly label: string;
+  readonly accessibilityLabel: string;
+  readonly all: Omit<FilterOption, "key" | "leading" | "detail">;
+  readonly options: readonly FilterOption[];
+  readonly searchable?: string;
+  readonly footer?: MenuAction;
+  /** Draws the trigger as T3's `Button variant="outline" size="sm"` instead of a text link. */
+  readonly outline?: boolean;
+  readonly disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const containerRef = useRef<View>(null);
+  const triggerRef = useRef<View>(null);
+  const role = roles(theme);
+  const shown = searchOptions(options, query);
+  const close = useCallback(() => setOpen(false), []);
+  const closeAndRestoreFocus = useCallback(() => {
+    setOpen(false);
+    webElement(triggerRef.current)?.focus();
+  }, []);
+  useExclusiveMenu(open, close);
+  useEscape(open, closeAndRestoreFocus);
+  useOutsidePress(open, containerRef, close);
+  const hasDetail = options.some((option) => Boolean(option.detail));
+  return (
+    <View ref={containerRef} style={{ zIndex: 20, minWidth: 0, flexShrink: 1 }}>
+      <MenuTrigger
+        theme={theme}
+        triggerRef={triggerRef}
+        label={label}
+        accessibilityLabel={accessibilityLabel}
+        open={open}
+        outline={outline}
+        disabled={disabled}
+        onPress={() => {
+          setOpen((value) => !value);
+          setQuery("");
+        }}
+      />
+      {open ? (
+        <View
+          style={[
+            popupSurfaceStyle(role),
+            {
+              top: (outline ? space(7) : TEXT.sm.lineHeight) + space(1),
+              left: 0,
+              minWidth: hasDetail ? 240 : 180,
+              maxWidth: 340,
+            },
+          ]}
+        >
+          {searchable ? (
+            <MenuSearch theme={theme} label={searchable} value={query} onChange={setQuery} />
+          ) : null}
+          <MenuCheckboxItem theme={theme} option={{ ...all, key: "all" }} />
+          <MenuSeparator color={role.border} />
+          <ScrollView style={{ maxHeight: 320 }}>
+            {shown.map((option) => (
+              <MenuCheckboxItem key={option.key} theme={theme} option={option} />
+            ))}
+            {shown.length === 0 ? (
+              <Text style={{ color: role.muted, ...TEXT.xs, padding: space(2) }}>没有匹配结果。</Text>
+            ) : null}
+          </ScrollView>
+          {footer ? (
+            <>
+              <MenuSeparator color={role.border} />
+              <MenuActionItem
+                theme={theme}
+                action={footer}
+                onSelect={() => {
+                  setOpen(false);
+                  footer.onPress();
+                }}
+              />
+            </>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function MenuSeparator({ color }: { readonly color: string }) {
+  return (
+    <View
+      role="separator"
+      style={{
+        marginHorizontal: space(2),
+        marginVertical: space(1),
+        height: 1,
+        backgroundColor: color,
+      }}
+    />
+  );
+}
+
+/** T3's `MenuItem`: icon + label, closing the menu when chosen. */
+function MenuActionItem({
+  theme,
+  action,
+  onSelect,
+}: {
+  readonly theme: PluginTheme;
+  readonly action: MenuAction;
+  readonly onSelect: () => void;
+}) {
+  const [highlighted, setHighlighted] = useState(false);
+  const role = roles(theme);
+  return (
+    <Pressable
+      accessibilityRole="menuitem"
+      accessibilityLabel={action.label}
+      onPress={onSelect}
+      onHoverIn={() => setHighlighted(true)}
+      onHoverOut={() => setHighlighted(false)}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: space(2),
+        minHeight: space(7),
+        paddingVertical: space(1),
+        paddingHorizontal: space(2),
+        borderRadius: RADIUS.sm,
+        backgroundColor: highlighted ? role.highlight : "transparent",
+      }}
+    >
+      <View style={{ opacity: 0.8 }}>
+        <Icon name={action.icon} size={ICON["4"]} color={role.muted} />
+      </View>
+      <Text numberOfLines={1} style={{ flexShrink: 1, color: role.foreground, ...TEXT.sm }}>
+        {action.label}
+      </Text>
+    </Pressable>
+  );
+}
+
+/**
+ * T3's menus close on Esc. The capture phase runs before a dialog's own Esc listener, which skips
+ * an Esc already handled, so the first Esc closes only the menu.
+ */
+function useEscape(open: boolean, close: () => void) {
+  useEffect(() => {
+    const page = webDocument();
+    if (!open || !page) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      close();
+    };
+    page.addEventListener("keydown", onKey, true);
+    return () => page.removeEventListener("keydown", onKey, true);
+  });
+}
+
+function outlineTrigger(
+  role: ReturnType<typeof roles>,
+  hovered: boolean,
+  disabled: boolean,
+): ViewStyle {
+  return {
+    height: space(7),
+    gap: space(1.5),
+    paddingHorizontal: space(2.5) - 1,
+    borderRadius: RADIUS.lg,
+    borderWidth: 1,
+    borderColor: role.border,
+    backgroundColor: hovered ? role.highlight : role.popover,
+    opacity: disabled ? 0.64 : 1,
+  };
+}
+
+/** T3's `MenuCheckboxItem`: a 1rem check column, the label, and an optional muted detail line under it. */
+function MenuCheckboxItem({
+  theme,
+  option,
+}: {
+  readonly theme: PluginTheme;
+  readonly option: FilterOption;
+}) {
+  const [highlighted, setHighlighted] = useState(false);
+  const role = roles(theme);
+  const hasDetail = Boolean(option.detail);
+  return (
+    <Pressable
+      accessibilityRole="checkbox"
+      aria-checked={option.checked}
+      accessibilityLabel={option.label}
+      onPress={option.onPress}
+      onHoverIn={() => setHighlighted(true)}
+      onHoverOut={() => setHighlighted(false)}
+      style={[
+        {
+          flexDirection: "row",
+          alignItems: hasDetail ? "flex-start" : "center",
+          gap: space(2),
+          minHeight: space(7),
+          paddingVertical: hasDetail ? space(1.5) : space(1),
+          paddingStart: space(2),
+          paddingEnd: space(3),
+          borderRadius: RADIUS.sm,
+          backgroundColor: highlighted ? role.highlight : "transparent",
+        },
+        Platform.OS === "web" ? { cursor: "pointer" } : null,
+      ]}
+    >
+      <View style={{ width: ICON["4"], flexShrink: 0, paddingTop: hasDetail ? 2 : 0 }}>
+        {option.checked ? <Icon name="Check" size={ICON["4"]} color={role.foreground} /> : null}
+      </View>
+      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), minWidth: 0 }}>
+          {option.leading}
+          <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: role.foreground, ...TEXT.sm }}>
+            {option.label}
+          </Text>
+        </View>
+        {option.detail ? (
+          <Text style={{ color: role.muted, ...TEXT.xs }}>{option.detail}</Text>
+        ) : null}
+      </View>
+    </Pressable>
+  );
+}
+
+/** T3's `MenuSearchInput`: an underlined field with a search icon. */
+function MenuSearch({
+  theme,
+  label,
+  value,
+  onChange,
+}: {
+  readonly theme: PluginTheme;
+  readonly label: string;
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+}) {
+  const role = roles(theme);
+  return (
+    <View style={{ paddingHorizontal: space(2), paddingTop: space(1.5), paddingBottom: space(1) }}>
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: space(1),
+          paddingBottom: space(1.5),
+          borderBottomWidth: 1,
+          borderColor: role.border,
+        }}
+      >
+        <View style={{ opacity: 0.55 }}>
+          <Icon name="Search" size={ICON["4"]} color={role.muted} />
+        </View>
+        <TextInput
+          accessibilityLabel={label}
+          value={value}
+          placeholder="搜索"
+          placeholderTextColor={role.muted}
+          autoCapitalize="none"
+          autoCorrect={false}
+          onChangeText={onChange}
+          style={{
+            flex: 1,
+            height: space(6.5),
+            color: role.foreground,
+            ...TEXT.sm,
+            lineHeight: space(6.5),
+          }}
+        />
+      </View>
+    </View>
+  );
+}
+
+/** How a figure moved since the earlier window, drawn as T3 draws limit pace: a muted trend icon. */
+export function ChangeNote({
+  theme,
+  change,
+  long = false,
+}: {
+  readonly theme: PluginTheme;
+  readonly change: ComparedChange | null;
+  /** Names the earlier window after the figure, for a figure that stands alone. */
+  readonly long?: boolean;
+}) {
+  if (!change) return null;
+  const direction = change.kind === "ratio" ? Math.sign(change.ratio) : 0;
+  const text = formatChange(change);
+  return (
+    <View
+      role="img"
+      aria-label={changeLabel(change)}
+      style={{ flexDirection: "row", alignItems: "center", gap: 4 }}
+    >
+      {direction === 0 ? null : (
+        <Icon
+          name={direction > 0 ? "TrendingUp" : "TrendingDown"}
+          size={12}
+          color={theme.colors.foregroundMuted}
+        />
+      )}
+      <Text style={[textStyles(theme).label, { fontVariant: TABULAR }]}>
+        {long ? `较${change.span} ${text}` : text}
+      </Text>
+    </View>
+  );
+}
